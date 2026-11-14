@@ -13,12 +13,11 @@ package glance
 // (e.g. an Authentik forward-auth Traefik middleware in front of the whole
 // host) — no auth code here.
 //
-// Digest storage: PheonBest/blogs, digests/ (public repo). Entries are read
-// unauthenticated via raw.githubusercontent.com; config.json (the cadence) is
-// read via the Contents API when VEILLE_GITHUB_TOKEN is set, because raw is
-// CDN-cached and would keep serving the old cadence for minutes after a
-// change. Writing (cadence control, regeneration dispatch) needs a token with
-// Contents:write and Actions:write on that repo, from VEILLE_GITHUB_TOKEN.
+// Digest storage: Gloweet/the-writer, digests/ (private repo). Every read goes
+// through the Contents API when VEILLE_GITHUB_TOKEN is set — raw answers 404
+// for a private repo, and is CDN-cached anyway. Writing (cadence control,
+// regeneration dispatch) needs a token with Contents:write and Actions:write
+// on that repo, from VEILLE_GITHUB_TOKEN.
 // The Actions API is also queried to expose an in-progress generation run as
 // "generating_since" in /veille/data.
 //
@@ -43,7 +42,7 @@ import (
 )
 
 const (
-	veilleDefaultRepo       = "PheonBest/blogs"
+	veilleDefaultRepo       = "Gloweet/the-writer"
 	veilleDefaultBranch     = "main"
 	veilleDefaultConfigPath = "digests/config.json"
 )
@@ -159,6 +158,32 @@ func veilleFetchGitHubAPI(url, token string, out any) error {
 		return fmt.Errorf("unexpected status %d for %s", resp.StatusCode, url)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// veilleFetchRepoJSON reads a digest file from the repository. The digest repo
+// is private, so a token is required in practice: raw.githubusercontent.com
+// answers 404 without one. When the token is set every read goes through the
+// Contents API, which also sidesteps raw's CDN staleness; raw stays as the
+// fallback for a local run without a token.
+func veilleFetchRepoJSON(repo, branch, path string, out any) error {
+	token := os.Getenv("VEILLE_GITHUB_TOKEN")
+	if token == "" {
+		return veilleFetchJSON(veilleRawURL(repo, branch, path), out)
+	}
+
+	var file struct {
+		Content string `json:"content"`
+	}
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s?ref=%s", repo, path, branch)
+	if err := veilleFetchGitHubAPI(apiURL, token, &file); err != nil {
+		return err
+	}
+
+	decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(decoded, out)
 }
 
 // veilleFetchConfig reads digests/config.json. Freshness matters right after
@@ -456,7 +481,7 @@ func (a *application) handleVeilleSearch(w http.ResponseWriter, r *http.Request)
 	matched := map[string]veilleIndexEntry{}
 
 	var index veilleIndex
-	if err := veilleFetchJSON(veilleRawURL(repo, branch, "digests/index.json"), &index); err == nil {
+	if err := veilleFetchRepoJSON(repo, branch, "digests/index.json", &index); err == nil {
 		for _, e := range index.Entries {
 			if strings.Contains(strings.ToLower(e.Title), needle) {
 				matched[e.Date] = e
@@ -465,7 +490,7 @@ func (a *application) handleVeilleSearch(w http.ResponseWriter, r *http.Request)
 	}
 
 	var latest veilleLatest
-	if err := veilleFetchJSON(veilleRawURL(repo, branch, "digests/latest.json"), &latest); err == nil {
+	if err := veilleFetchRepoJSON(repo, branch, "digests/latest.json", &latest); err == nil {
 		for _, e := range latest.Entries {
 			if _, ok := matched[e.Date]; ok {
 				continue
@@ -539,8 +564,8 @@ func (a *application) handleVeilleDigest(w http.ResponseWriter, r *http.Request)
 	}
 
 	var entry veilleEntry
-	url := veilleRawURL(veilleRepo(), veilleBranch(), fmt.Sprintf("digests/%s.json", date))
-	if err := veilleFetchJSON(url, &entry); err != nil {
+	path := fmt.Sprintf("digests/%s.json", date)
+	if err := veilleFetchRepoJSON(veilleRepo(), veilleBranch(), path, &entry); err != nil {
 		a.veillePageHead(w, "Récap introuvable")
 		fmt.Fprintf(w, `<a class="veille-back" href="%s/feeds">&larr; Retour</a><p class="color-base">Aucun récap pour le %s.</p>`,
 			a.Config.Server.BaseURL, template.HTMLEscapeString(date))
@@ -562,7 +587,7 @@ func (a *application) handleVeilleData(w http.ResponseWriter, r *http.Request) {
 	cfg, _ := veilleFetchConfig(repo, branch, veilleEnv("VEILLE_CONFIG_PATH", veilleDefaultConfigPath))
 
 	var latest veilleLatest
-	if err := veilleFetchJSON(veilleRawURL(repo, branch, "digests/latest.json"), &latest); err != nil {
+	if err := veilleFetchRepoJSON(repo, branch, "digests/latest.json", &latest); err != nil {
 		http.Error(w, "fetching digests: "+err.Error(), http.StatusBadGateway)
 		return
 	}
