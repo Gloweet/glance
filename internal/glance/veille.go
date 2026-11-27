@@ -71,18 +71,25 @@ func veilleRawURL(repo, branch, path string) string {
 type veilleRun struct {
 	T    string `json:"t,omitempty"`
 	Cite int    `json:"cite,omitempty"`
+	Q    string `json:"q,omitempty"`
+	// URL is not stored: veilleEnrichEntry fills it from Sources[N] on read so
+	// a citation links straight to the external article. Kept omitempty so the
+	// stored digest stays clean and old entries render unchanged.
+	URL string `json:"url,omitempty"`
 }
 
 type veilleSection struct {
 	Name       string        `json:"name"`
+	Kind       string        `json:"kind,omitempty"`
 	Paragraphs [][]veilleRun `json:"paragraphs"`
 }
 
 type veilleSource struct {
-	N     int    `json:"n"`
-	Title string `json:"title"`
-	URL   string `json:"url"`
-	Feed  string `json:"feed"`
+	N        int    `json:"n"`
+	Title    string `json:"title"`
+	URL      string `json:"url"`
+	Feed     string `json:"feed"`
+	Featured bool   `json:"featured,omitempty"`
 }
 
 type veilleEntry struct {
@@ -109,6 +116,41 @@ type veilleLatest struct {
 
 type veilleConfig struct {
 	StepDays int `json:"step_days"`
+}
+
+var veilleSectionKinds = map[string]bool{
+	"cinema": true, "anime": true, "philosophie": true,
+	"informatique": true, "jeux-video": true, "societe": true, "culture": true,
+}
+
+// veilleEnrichEntry resolves each citation to its source URL and normalises
+// the section kind, so templates link straight to the external article and
+// only emit known CSS classes. The stored digest is untouched: the URL lives
+// only on the in-memory copy.
+func veilleEnrichEntry(e *veilleEntry) {
+	byN := make(map[int]veilleSource, len(e.Sources))
+	for _, s := range e.Sources {
+		byN[s.N] = s
+	}
+	for si := range e.Sections {
+		kind := strings.ToLower(strings.TrimSpace(e.Sections[si].Kind))
+		kind = strings.ReplaceAll(kind, "_", "-")
+		kind = strings.ReplaceAll(kind, " ", "-")
+		if !veilleSectionKinds[kind] {
+			kind = ""
+		}
+		e.Sections[si].Kind = kind
+		for pi := range e.Sections[si].Paragraphs {
+			for ri := range e.Sections[si].Paragraphs[pi] {
+				r := &e.Sections[si].Paragraphs[pi][ri]
+				if r.Cite != 0 {
+					if s, ok := byN[r.Cite]; ok {
+						r.URL = s.URL
+					}
+				}
+			}
+		}
+	}
 }
 
 // veilleData is what GET /veille/data returns: latest.json's entries plus
@@ -345,17 +387,42 @@ func veilleMarkDataWidgetStale(w widget) {
 // --- shared page chrome ------------------------------------------------
 
 const veillePageCSS = `
-body{background:var(--color-background);color:var(--color-text-base);font-family:Inter,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.6;padding:20px;max-width:760px;margin:0 auto}
+:root{--veille-measure:72ch}
+body{background:var(--color-background);color:var(--color-text-base);font-family:Inter,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.65;padding:20px;max-width:820px;margin:0 auto}
 a{color:var(--color-primary)}
 a:visited{color:var(--color-primary)}
-.veille-page sup{font-size:.72em;margin:0 1px}
-.veille-page sup a{text-decoration:none}
-.veille-page .veille-section{margin-top:16px;margin-bottom:4px;text-transform:uppercase;font-size:.85em;opacity:.8}
-.veille-page .veille-label{opacity:.7;margin-bottom:10px}
 .veille-page .veille-back{display:inline-block;margin-bottom:16px}
+.veille-entry{max-width:var(--veille-measure);margin:0 auto}
+.veille-entry-title{font-size:1.5em;line-height:1.25;margin:0 0 4px}
+.veille-label{opacity:.65;font-size:.8em;margin-bottom:14px}
+.veille-featured{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px}
+.veille-featured:empty{display:none}
+.veille-featured a{font-size:.78em;padding:3px 9px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-primary) 40%,transparent);text-decoration:none}
+.veille-section{margin:24px 0;padding:14px 16px;border-left:3px solid var(--color-widget-content-border);border-radius:6px;background:color-mix(in srgb,var(--color-text-base) 3%,transparent)}
+.veille-section-title{margin:0 0 8px;font-size:.8em;letter-spacing:.06em;text-transform:uppercase;opacity:.85}
+.veille-para{margin:0 0 12px}
+.veille-para:last-child{margin-bottom:0}
+.veille-kind-cinema{border-left-color:#8b5cf6;background:color-mix(in srgb,#8b5cf6 9%,transparent)}
+.veille-kind-anime{border-left-color:#ec4899;background:color-mix(in srgb,#ec4899 9%,transparent)}
+.veille-kind-philosophie{border-left-color:#d97706;background:color-mix(in srgb,#d97706 9%,transparent)}
+.veille-kind-informatique{border-left-color:#2563eb;background:color-mix(in srgb,#2563eb 9%,transparent)}
+.veille-kind-jeux-video{border-left-color:#16a34a;background:color-mix(in srgb,#16a34a 9%,transparent)}
+.veille-kind-societe{border-left-color:#0d9488;background:color-mix(in srgb,#0d9488 9%,transparent)}
+.veille-kind-culture{border-left-color:#c2410c;background:color-mix(in srgb,#c2410c 9%,transparent)}
+.veille-cite{display:inline-flex;align-items:center;justify-content:center;min-width:1.35em;height:1.35em;padding:0 .28em;margin:0 1px;border-radius:999px;font-size:.72em;line-height:1;vertical-align:.18em;text-decoration:none;color:var(--color-primary);background:color-mix(in srgb,var(--color-primary) 14%,transparent)}
+.veille-cite:hover,.veille-cite:focus-visible{background:var(--color-primary);color:var(--color-background)}
+.veille-quote{margin:14px 0;padding:2px 0 2px 14px;border-left:3px solid var(--color-primary);font-style:italic;opacity:.9}
+.veille-src-title{margin:28px 0 10px;font-size:.8em;letter-spacing:.06em;text-transform:uppercase;opacity:.7}
+.veille-sources{columns:2;column-gap:32px;padding-left:1.4em;margin:0}
+.veille-sources li{break-inside:avoid;margin:0 0 8px;font-size:.8em;line-height:1.45;overflow-wrap:anywhere}
+.veille-src-featured{border-left:2px solid var(--color-primary);padding-left:8px}
+.veille-star{color:var(--color-primary)}
+.veille-feed{opacity:.6}
 .veille-search-form{margin-bottom:20px}
 .veille-search-form input{width:100%;padding:8px;font-size:1em;background:var(--color-widget-content-border);color:inherit;border:none;border-radius:4px}
 .veille-results li{margin-bottom:8px}
+:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+@media (max-width:720px){.veille-sources{columns:1}}
 `
 
 func (a *application) veillePageHead(w http.ResponseWriter, title string) {
@@ -370,20 +437,25 @@ func veillePageFoot(w http.ResponseWriter) {
 }
 
 var veilleEntryTemplate = template.Must(template.New("veille-entry").Parse(`
-<div class="size-h4 color-highlight">{{ .Title }}</div>
-<div class="veille-label size-h6">{{ .Label }}</div>
+<article class="veille-entry">
+<h2 class="veille-entry-title color-highlight">{{ .Title }}</h2>
+<div class="veille-label">{{ .Label }}</div>
+<div class="veille-featured">{{ range .Sources }}{{ if .Featured }}<a class="color-primary-if-not-visited" href="{{ .URL }}" target="_blank" rel="noreferrer" title="Source favorite">★ {{ .Title }}</a>{{ end }}{{ end }}</div>
 {{ range .Sections }}
-{{ if .Name }}<div class="veille-section size-h6 color-highlight">{{ .Name }}</div>{{ end }}
+<section class="veille-section{{ if .Kind }} veille-kind-{{ .Kind }}{{ end }}">
+{{ if .Name }}<h3 class="veille-section-title color-highlight">{{ .Name }}</h3>{{ end }}
 {{ range .Paragraphs }}
-<p>{{ range . }}{{ if .Cite }}<sup><a class="color-primary-if-not-visited" href="#src-{{ .Cite }}">{{ .Cite }}</a></sup>{{ else }}{{ .T }}{{ end }}{{ end }}</p>
+<div class="veille-para">{{ range . }}{{ if .Cite }}<a class="veille-cite" href="{{ .URL }}" target="_blank" rel="noreferrer" title="Source {{ .Cite }}">{{ .Cite }}</a>{{ else if .Q }}<blockquote class="veille-quote">{{ .Q }}</blockquote>{{ else }}{{ .T }}{{ end }}{{ end }}</div>
 {{ end }}
+</section>
 {{ end }}
 {{ if .Sources }}
-<div class="size-h6 color-base" style="margin-top:10px">Sources</div>
-<ol class="list list-gap-2">
-{{ range .Sources }}<li id="src-{{ .N }}"><a class="color-primary-if-not-visited" href="{{ .URL }}" target="_blank" rel="noreferrer">{{ .Title }}</a> <span class="color-base size-h6">· {{ .Feed }}</span></li>{{ end }}
+<h3 class="veille-src-title">Sources citées</h3>
+<ol class="veille-sources">
+{{ range .Sources }}<li id="src-{{ .N }}"{{ if .Featured }} class="veille-src-featured"{{ end }}><a class="color-primary-if-not-visited" href="{{ .URL }}" target="_blank" rel="noreferrer">{{ .Title }}</a> <span class="veille-feed">· {{ .Feed }}</span>{{ if .Featured }} <span class="veille-star" title="Source favorite">★</span>{{ end }}</li>{{ end }}
 </ol>
 {{ end }}
+</article>
 `))
 
 // --- /veille/step/{n} --------------------------------------------------
@@ -543,6 +615,9 @@ func veilleEntryMatches(e veilleEntry, needle string) bool {
 				if run.T != "" && strings.Contains(strings.ToLower(run.T), needle) {
 					return true
 				}
+				if run.Q != "" && strings.Contains(strings.ToLower(run.Q), needle) {
+					return true
+				}
 			}
 		}
 	}
@@ -573,6 +648,7 @@ func (a *application) handleVeilleDigest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	veilleEnrichEntry(&entry)
 	a.veillePageHead(w, entry.Title)
 	fmt.Fprintf(w, `<a class="veille-back" href="%s/feeds">&larr; Retour</a>`, a.Config.Server.BaseURL)
 	_ = veilleEntryTemplate.Execute(w, entry)
@@ -590,6 +666,10 @@ func (a *application) handleVeilleData(w http.ResponseWriter, r *http.Request) {
 	if err := veilleFetchRepoJSON(repo, branch, "digests/latest.json", &latest); err != nil {
 		http.Error(w, "fetching digests: "+err.Error(), http.StatusBadGateway)
 		return
+	}
+
+	for i := range latest.Entries {
+		veilleEnrichEntry(&latest.Entries[i])
 	}
 
 	updatedAt := ""

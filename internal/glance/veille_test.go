@@ -1,6 +1,8 @@
 package glance
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,5 +89,66 @@ func TestVeilleGeneratingSinceWithoutToken(t *testing.T) {
 	}
 	if _, err := time.Parse(veilleTimeLayout, s); err != nil {
 		t.Errorf("generating_since %q doesn't match layout %s: %v", s, veilleTimeLayout, err)
+	}
+}
+
+func TestVeilleEnrichEntry(t *testing.T) {
+	entry := veilleEntry{
+		Sections: []veilleSection{
+			{Name: "Cinéma", Kind: "Cinema", Paragraphs: [][]veilleRun{
+				{{T: "x"}, {Cite: 1}, {Q: "citation"}},
+			}},
+			{Name: "Autre", Kind: "nonsense", Paragraphs: [][]veilleRun{{{T: "y"}}}},
+		},
+		Sources: []veilleSource{{N: 1, Title: "T", URL: "https://example.com/a"}},
+	}
+
+	veilleEnrichEntry(&entry)
+
+	if got := entry.Sections[0].Paragraphs[0][1].URL; got != "https://example.com/a" {
+		t.Errorf("citation URL = %q, want source URL", got)
+	}
+	if got := entry.Sections[0].Kind; got != "cinema" {
+		t.Errorf("kind = %q, want cinema", got)
+	}
+	if got := entry.Sections[1].Kind; got != "" {
+		t.Errorf("unknown kind = %q, want empty", got)
+	}
+}
+
+func TestVeilleEntryTemplateRendersNewMarkup(t *testing.T) {
+	entry := veilleEntry{
+		Title: "Titre",
+		Label: "jeudi 26 novembre 2026",
+		Sections: []veilleSection{{
+			Name: "Cinéma", Kind: "cinema",
+			Paragraphs: [][]veilleRun{
+				{{T: "texte"}, {Cite: 1}},
+				{{Q: "citation verbatim"}},
+			},
+		}},
+		Sources: []veilleSource{{
+			N: 1, Title: "Article", URL: "https://example.com/a",
+			Feed: "Feed", Featured: true,
+		}},
+	}
+	veilleEnrichEntry(&entry)
+
+	var buf bytes.Buffer
+	if err := veilleEntryTemplate.Execute(&buf, entry); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+
+	for _, want := range []string{
+		`href="https://example.com/a"`,
+		`veille-kind-cinema`,
+		`<blockquote class="veille-quote">citation verbatim</blockquote>`,
+		`veille-src-featured`,
+		`veille-cite`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered entry missing %q\n%s", want, out)
+		}
 	}
 }
